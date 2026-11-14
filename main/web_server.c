@@ -12,12 +12,17 @@
 #include "fw_update.h"
 #include "wifi_cfg.h"
 #include "diag.h"
+#include "lwip/sockets.h"
 
 // Cola global definida en main.c
 extern QueueHandle_t cmd_queue;
 
-// HTML ultra moderno (estilo premium) y optimizado para móvil
-static const char* HTML_CONTENT = 
+/* Página de manejo estilo radiocontrol (main/www/manejo.html, incrustada al
+ * compilar con EMBED_TXTFILES: termina en '\0'). */
+extern const char manejo_html_start[] asm("_binary_manejo_html_start");
+
+/* Control clásico (D-pad), queda en /clasico. */
+static const char* HTML_CONTENT =
 "<!DOCTYPE html><html lang='es'><head><meta charset='utf-8'>"
 "<meta name='viewport' content='width=device-width, initial-scale=1, maximum-scale=1, user-scalable=0'>"
 "<title>Rover Control</title>"
@@ -118,7 +123,22 @@ static const char* HTML_CONTENT =
 static esp_err_t root_get_handler(httpd_req_t *req) {
     ota_update_confirm();   // un navegador llegó: WiFi y servidor andan
     httpd_resp_set_type(req, "text/html");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, manejo_html_start, HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t clasico_get_handler(httpd_req_t *req) {
+    ota_update_confirm();
+    httpd_resp_set_type(req, "text/html");
     return httpd_resp_send(req, HTML_CONTENT, HTTPD_RESP_USE_STRLEN);
+}
+
+/* Mandar cada paquete apenas se escribe, sin esperar a juntar más datos
+ * (algoritmo de Nagle): los comandos y pings son de pocos bytes. */
+static void sock_nodelay(httpd_req_t *req) {
+    int fd = httpd_req_to_sockfd(req);
+    int one = 1;
+    if (fd >= 0) setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
 }
 
 #define PART_BOUNDARY "123456789000000000000987654321"
@@ -135,6 +155,8 @@ static esp_err_t stream_handler(httpd_req_t *req) {
 
     res = httpd_resp_set_type(req, _STREAM_CONTENT_TYPE);
     if(res != ESP_OK) return res;
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    sock_nodelay(req);
 
     while(true){
         fb = esp_camera_fb_get();
@@ -172,6 +194,7 @@ static bool ws_cmd_is(const httpd_ws_frame_t *pkt, const char *text) {
 static esp_err_t ws_handler(httpd_req_t *req) {
     if (req->method == HTTP_GET) {
         // Handshake inicial
+        sock_nodelay(req);
         diag_on_ws_open();
         return ESP_OK;
     }
@@ -188,6 +211,17 @@ static esp_err_t ws_handler(httpd_req_t *req) {
     }
     
     if (ws_pkt.type == HTTPD_WS_TYPE_TEXT && ws_pkt.len > 0) {
+        // "p <n>": ping de la web de manejo. Se contesta en el acto con el mismo
+        // número (la web mide la latencia ida y vuelta) más la telemetría.
+        if (ws_pkt.len >= 3 && ws_pkt.payload[0] == 'p' && ws_pkt.payload[1] == ' ') {
+            char out[224];
+            int n = snprintf(out, sizeof out, "p %.12s ", (char *)ws_pkt.payload + 2);
+            n += diag_tele_json(out + n, sizeof out - n);
+            if (n >= (int)sizeof out) n = sizeof out - 1;
+            httpd_ws_frame_t r = { .type = HTTPD_WS_TYPE_TEXT, .payload = (uint8_t *)out, .len = (size_t)n };
+            return httpd_ws_send_frame(req, &r);
+        }
+
         // "T <left> <right>", milli-units -1000..1000 -- analog joystick.
         // httpd_ws_recv_frame() only ever wrote ws_pkt.len bytes into buf
         // (zero-initialized, 128 bytes, len capped at 127), so the rest is
@@ -243,7 +277,9 @@ void start_webserver(void) {
         httpd_uri_t root = { .uri = "/", .method = HTTP_GET, .handler = root_get_handler, .user_ctx = NULL };
         httpd_uri_t ws = { .uri = "/ws", .method = HTTP_GET, .handler = ws_handler, .user_ctx = NULL, .is_websocket = true };
         httpd_uri_t stream_redir = { .uri = "/stream", .method = HTTP_GET, .handler = stream_redirect_handler, .user_ctx = NULL };
+        httpd_uri_t clasico = { .uri = "/clasico", .method = HTTP_GET, .handler = clasico_get_handler, .user_ctx = NULL };
         httpd_register_uri_handler(server, &root);
+        httpd_register_uri_handler(server, &clasico);
         httpd_register_uri_handler(server, &ws);
         httpd_register_uri_handler(server, &stream_redir);
         ota_update_register(server);   // /update, /update/info, /update/esp

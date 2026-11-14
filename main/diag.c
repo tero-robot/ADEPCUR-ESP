@@ -36,6 +36,8 @@ static struct {
     uint8_t  hv_link, hv_flags, hv_err;
     int16_t  hv_speed_l, hv_speed_r;
     uint16_t hv_bat;
+    uint8_t  bp_armed, bp_failsafe;   /* del Blackpill: ARM y failsafe de comandos */
+    uint32_t last_tm_ms;              /* cuándo llegó el último TM_STATE */
     uint8_t  prev_link, prev_flags;
     /* eventos */
     event_t  ev[EVENTS];
@@ -141,6 +143,11 @@ static void on_tm(const uint8_t *p, int len)
 {
     portENTER_CRITICAL(&s_mux);
     s.n_tm++;
+    s.last_tm_ms = now_ms();
+    if (len >= 9) {
+        s.bp_armed    = p[7];
+        s.bp_failsafe = p[8];
+    }
     if (len >= 32) {   /* firmware con hover: campos desde el offset 13 */
         s.hv_link  = p[13];
         s.hv_flags = p[14];
@@ -187,6 +194,21 @@ void diag_on_uart_rx(const uint8_t *d, int n)
             break;
         }
     }
+}
+
+int diag_tele_json(char *out, size_t n)
+{
+    portENTER_CRITICAL(&s_mux);
+    const uint32_t age = s.last_tm_ms ? now_ms() - s.last_tm_ms : 999999u;
+    const uint8_t arm = s.bp_armed, fs = s.bp_failsafe, lk = s.hv_link, fl = s.hv_flags, er = s.hv_err;
+    const int16_t rl = s.hv_speed_l, rr = s.hv_speed_r;
+    const uint16_t bat = s.hv_bat;
+    const uint32_t nfs = s.n_failsafe;
+    portEXIT_CRITICAL(&s_mux);
+    /* tm: edad del último TM_STATE en ms (llega a 1 Hz; > 2500 = Blackpill mudo) */
+    return snprintf(out, n,
+        "{\"tm\":%u,\"arm\":%u,\"fs\":%u,\"lk\":%u,\"fl\":%u,\"er\":%u,\"rl\":%d,\"rr\":%d,\"bat\":%u,\"wfs\":%u}",
+        (unsigned)age, arm, fs, lk, fl, er, rl, rr, bat, (unsigned)nfs);
 }
 
 /* ---- HTTP ------------------------------------------------------------------- */

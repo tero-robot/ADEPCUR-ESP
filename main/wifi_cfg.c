@@ -156,6 +156,12 @@ void wifi_cfg_start(void)
     ESP_ERROR_CHECK(esp_wifi_start());   /* STA_START -> sta_connect() si hay credenciales */
     // Forzar antena al máximo para evitar cortes de telemetría y video
     esp_wifi_set_max_tx_power(78);
+    /* LATENCIA: sin esto la estación queda en WIFI_PS_MIN_MODEM (el default de
+     * ESP-IDF) y apaga la radio entre beacons del router: cada paquete que llega
+     * por la red de casa espera hasta ~100 ms (DTIM). Medido el 2026-11-14: ping
+     * al ESP 43–262 ms (media 138) contra 1–12 ms al router. Un rover a control
+     * remoto no puede dormir la radio; gasta unos 100 mA más. */
+    esp_wifi_set_ps(WIFI_PS_NONE);
 
     if (mdns_init() == ESP_OK) {
         mdns_hostname_set(HOSTNAME);

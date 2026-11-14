@@ -32,4 +32,7 @@ void diag_on_ws_open(void);
 void diag_on_failsafe(uint32_t gap_ms, int16_t left, int16_t right);
 void diag_on_uart_rx(const uint8_t *data, int len);   /* bytes crudos del Blackpill */
 
+/* Telemetría compacta para la web de manejo (JSON, sin espacios). Devuelve el largo. */
+int diag_tele_json(char *out, size_t n);
+
 #endif
