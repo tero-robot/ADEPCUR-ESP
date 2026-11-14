@@ -73,6 +73,46 @@ idf.py -p COM3 flash
 
 ---
 
+## 🏠 Conectarlo a la red de casa
+
+Abrí **http://192.168.4.1/wifi** (o el link *WiFi* al pie de la página principal), tocá
+*Buscar redes*, elegí la tuya, poné la clave y *Guardar y conectar*. La página muestra el
+estado y la IP que le dio el router.
+
+- La red propia **ROVER_WIFI** (192.168.4.1) sigue siempre encendida, como respaldo: si
+  la red de casa no está o cambió la clave, al rover se llega igual por ahí.
+- En la red de casa responde en **http://rover.local** (mDNS) o en la IP que muestra
+  `/wifi`. Video, control, `/update` y `/wifi` funcionan igual por cualquiera de las dos.
+- Si se corta, reintenta solo cada 5 s. *Olvidar red* borra las credenciales.
+- Las credenciales quedan en la NVS del ESP (no en el código). La NVS no está cifrada.
+- App Android: en su configuración, cambiá el host a la IP de casa (o `rover.local`).
+- Ojo: en la red de casa, cualquiera conectado a ella puede manejar el rover y
+  actualizarle el firmware (no hay contraseña, igual que en ROVER_WIFI).
+
+## 🔄 Actualizar el firmware por WiFi (OTA)
+
+Conectado a `ROVER_WIFI`, abrí **http://192.168.4.1/update**, elegí `build/rover_esp32.bin`
+y tocá *Subir y actualizar*. El ESP desarma los motores, graba el slot que no está
+corriendo, verifica la imagen (checksum + SHA-256) y se reinicia. La página espera a que
+vuelva y muestra la versión nueva.
+
+- **Rollback:** la versión nueva arranca "a prueba" y se confirma cuando un navegador
+  vuelve a abrir una página del rover. Si se reinicia antes (cuelgue, WiFi roto, o nadie
+  se conectó), el bootloader vuelve solo a la versión anterior.
+- **Versión:** `PROJECT_VER` en `CMakeLists.txt`. Subila en cada release para ver en
+  `/update` qué está corriendo.
+- Rechaza archivos que no sean una app de ESP32 (por ejemplo el `.bin` del Blackpill).
+
+**Una sola vez por USB** (cambia la tabla de particiones a 4 MB con dos slots OTA, ver
+`partitions.csv`): con los cables al Blackpill **desconectados** (comparten GPIO1/GPIO3
+con el USB), poner el ESP en modo descarga (mantener IO0, tocar RST, soltar IO0) y
+`idf.py -p COM6 flash`. Después de eso, todo por WiFi.
+
+El Blackpill también se actualiza desde esta página (tarjeta **Blackpill**, probado en
+placa): el ESP guarda la imagen en `fwstage` y la manda por UART al bootloader
+`ADEPCUR-BOOT`. La placa del hoverboard también (tarjeta **Placa del hoverboard**): el
+Blackpill hace de puente de bytes hacia su bootloader.
+
 ## 🔌 Conexionado con la Blackpill
 
 * **ESP32 TX (Pin 1)**  -->  **Blackpill RX (PA10)**

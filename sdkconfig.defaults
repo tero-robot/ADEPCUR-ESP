@@ -11,3 +11,15 @@ CONFIG_LOG_DEFAULT_LEVEL=0
 
 # Habilitar soporte para WebSockets en ESP_HTTP_SERVER
 CONFIG_HTTPD_WS_SUPPORT=y
+
+# ESP32-CAM AI-Thinker: flash de 4 MB (verificado con esptool flash_id)
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="4MB"
+
+# Particiones propias: 2 slots OTA + staging de firmware para Blackpill/hover
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
+
+# Si una versión nueva no se confirma (ver ota_update.c), el bootloader vuelve a la anterior
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

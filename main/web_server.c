@@ -8,6 +8,10 @@
 #include "freertos/task.h"
 #include "freertos/queue.h"
 #include "rover_cmd.h"
+#include "ota_update.h"
+#include "fw_update.h"
+#include "wifi_cfg.h"
+#include "diag.h"
 
 // Cola global definida en main.c
 extern QueueHandle_t cmd_queue;
@@ -25,32 +29,71 @@ static const char* HTML_CONTENT =
 ".arm-btn { width: 100%; max-width: 200px; background: #e11d48; border: none; border-radius: 12px; color: #fff; font-size: 20px; font-weight: bold; padding: 20px; box-shadow: 0 4px 15px rgba(225, 29, 72, 0.4); margin-bottom: 40px; transition: all 0.2s; }"
 ".arm-btn:active { background: #be123c; transform: scale(0.95); }"
 ".grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 15px; align-items: center; justify-items: center; }"
-".dir-btn { width: 80px; height: 80px; background: rgba(56, 189, 248, 0.1); border: 2px solid #38bdf8; border-radius: 20px; color: #38bdf8; font-size: 32px; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 15px rgba(56, 189, 248, 0.15); transition: all 0.2s; user-select: none; }"
+".dir-btn { touch-action: none; width: 80px; height: 80px; background: rgba(56, 189, 248, 0.1); border: 2px solid #38bdf8; border-radius: 20px; color: #38bdf8; font-size: 32px; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 15px rgba(56, 189, 248, 0.15); transition: all 0.2s; user-select: none; }"
 ".dir-btn:active { background: #38bdf8; color: #0f172a; transform: scale(0.90); box-shadow: 0 0 20px rgba(56, 189, 248, 0.5); }"
 ".empty { visibility: hidden; }"
+".speed { margin: 0 auto 30px; max-width: 280px; color: #94a3b8; }"
+".speed input { width: 100%; accent-color: #38bdf8; }"
 "#status { display: inline-block; width: 12px; height: 12px; border-radius: 50%; background: #e11d48; margin-left: 10px; }"
 ".connected { background: #10b981 !important; box-shadow: 0 0 10px #10b981; }"
 "</style>"
 "<script>"
-"let ws = null; let intv = null;"
+"let ws = null;"
 "function connect() {"
 "  ws = new WebSocket('ws://' + window.location.host + '/ws');"
 "  ws.onopen = () => document.getElementById('status').classList.add('connected');"
-"  ws.onclose = () => { document.getElementById('status').classList.remove('connected'); setTimeout(connect, 1000); };"
+"  ws.onclose = () => { stopAll(); document.getElementById('status').classList.remove('connected'); setTimeout(connect, 1000); };"
 "}"
 "function snd(dir) { if(ws && ws.readyState === WebSocket.OPEN) ws.send(dir); }"
-"function setupBtn(id, dir) {"
-"  let b = document.getElementById(id);"
-"  let start = function(e) { e.preventDefault(); snd(dir); intv = setInterval(()=>snd(dir), 100); };" // 100ms vía WS es baratísimo
-"  let end = function(e) { e.preventDefault(); clearInterval(intv); snd('stop'); };"
-"  b.addEventListener('mousedown', start); b.addEventListener('mouseup', end);"
-"  b.addEventListener('touchstart', start); b.addEventListener('touchend', end);"
+/* Las flechas mandan throttle proporcional ("T izq der", milli-unidades) escalado
+ * por el control de velocidad, en vez del todo-o-nada de "fwd"/"rev" (±1000).
+ * Los signos replican el mapeo fijo de rover_control_task (main.c), incluido el
+ * giro intercambiado de izquierda/derecha por el cableado del chasis. */
+"let spd = 30;"
+"try { spd = parseInt(localStorage.getItem('spd')) || 30; } catch(e) {}"
+"const DIRS = { up: [1, 1], dn: [-1, -1], lt: [1, -1], rt: [-1, 1] };"
+"function thr(id) { const k = Math.round(spd * 10), d = DIRS[id]; return 'T ' + d[0] * k + ' ' + d[1] * k; }"
+/* SEGURIDAD: una sola flecha activa a la vez, con UN temporizador. Antes había
+ * un único `intv` global: con dos flechas apretadas (dos dedos, o el dedo
+ * corriéndose de un botón a otro) o un touchend que no llegaba, el primer
+ * setInterval quedaba huérfano mandando comandos para siempre -> el rover
+ * seguía andando después de soltar, y dos temporizadores alternando
+ * adelante/giro daban "golpes" (visto en /diag, 2026-11-09). Ahora:
+ *  - Pointer Events + setPointerCapture: el botón recibe el "soltar" aunque el
+ *    dedo se salga de él;
+ *  - apretar otra flecha corta la anterior;
+ *  - cualquier forma de soltar (pointerup/cancel, perder la captura, la pestaña
+ *    pasa a segundo plano, la ventana pierde el foco, se cae el WebSocket)
+ *    corta el envío y manda stop. */
+"let active = null, timer = null;"
+"function stopAll() {"
+"  if (timer) { clearInterval(timer); timer = null; }"
+"  if (active) { active = null; snd('stop'); }"
 "}"
+"function setupBtn(id) {"
+"  let b = document.getElementById(id);"
+"  b.addEventListener('pointerdown', function(e) {"
+"    e.preventDefault();"
+"    try { b.setPointerCapture(e.pointerId); } catch(err) {}"
+"    stopAll();"
+"    active = id; snd(thr(id));"
+"    timer = setInterval(()=>{ if (active === id) snd(thr(id)); }, 100);" // 100ms vía WS es baratísimo
+"  });"
+"  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function(ev) {"
+"    b.addEventListener(ev, function() { if (active === id) stopAll(); });"
+"  });"
+"  b.addEventListener('contextmenu', function(e) { e.preventDefault(); });"
+"}"
+"window.addEventListener('blur', stopAll);"
+"document.addEventListener('visibilitychange', function() { if (document.hidden) stopAll(); });"
 "let armed = false;"
 "window.onload = function() {"
+"  document.getElementById('cam').src = 'http://' + location.hostname + ':81/stream';"
 "  connect();"
-"  setupBtn('up', 'fwd'); setupBtn('dn', 'rev');"
-"  setupBtn('lt', 'left'); setupBtn('rt', 'right');"
+"  setupBtn('up'); setupBtn('dn'); setupBtn('lt'); setupBtn('rt');"
+"  let sl = document.getElementById('spd'), sv = document.getElementById('spdv');"
+"  sl.value = spd; sv.textContent = spd + '%';"
+"  sl.oninput = function() { spd = parseInt(sl.value); sv.textContent = spd + '%'; try { localStorage.setItem('spd', spd); } catch(e) {} };"
 "  let armBtn = document.getElementById('arm');"
 "  armBtn.onclick = function() {"
 "    armed = !armed;"
@@ -61,16 +104,19 @@ static const char* HTML_CONTENT =
 "</script></head><body>"
 "<div class='container'>"
 "<h1>ROVER <span id='status'></span></h1>"
-"<img src='http://192.168.4.1:81/stream' class='stream' />"
+"<img id='cam' class='stream' />"
 "<button id='arm' class='arm-btn'>ARM MOTORS</button>"
+"<div class='speed'>Velocidad: <b id='spdv'>30%</b><input type='range' id='spd' min='5' max='100' step='5' value='30'></div>"
 "<div class='grid'>"
 "<div class='empty'></div><div id='up' class='dir-btn'>&#8593;</div><div class='empty'></div>"
 "<div id='lt' class='dir-btn'>&#8592;</div><div id='dn' class='dir-btn'>&#8595;</div><div id='rt' class='dir-btn'>&#8594;</div>"
 "</div>"
+"<p style='margin-top:30px'><a style='color:#94a3b8' href='/wifi'>WiFi</a> &middot; <a style='color:#94a3b8' href='/update'>Actualizar firmware</a></p>"
 "</div>"
 "</body></html>";
 
 static esp_err_t root_get_handler(httpd_req_t *req) {
+    ota_update_confirm();   // un navegador llegó: WiFi y servidor andan
     httpd_resp_set_type(req, "text/html");
     return httpd_resp_send(req, HTML_CONTENT, HTTPD_RESP_USE_STRLEN);
 }
@@ -126,6 +172,7 @@ static bool ws_cmd_is(const httpd_ws_frame_t *pkt, const char *text) {
 static esp_err_t ws_handler(httpd_req_t *req) {
     if (req->method == HTTP_GET) {
         // Handshake inicial
+        diag_on_ws_open();
         return ESP_OK;
     }
     
@@ -153,6 +200,7 @@ static esp_err_t ws_handler(httpd_req_t *req) {
             if (right_mv > 1000) right_mv = 1000;
             if (right_mv < -1000) right_mv = -1000;
             rover_cmd_msg_t msg = { .cmd = CMD_THROTTLE, .left = (int16_t)left_mv, .right = (int16_t)right_mv };
+            diag_on_throttle(msg.left, msg.right, "ws");
             xQueueSend(cmd_queue, &msg, 0);
             return ESP_OK;
         }
@@ -164,6 +212,7 @@ static esp_err_t ws_handler(httpd_req_t *req) {
         else if (ws_cmd_is(&ws_pkt, "right")) msg.cmd = CMD_RIGHT;
         else if (ws_cmd_is(&ws_pkt, "arm")) msg.cmd = CMD_ARM;
         else if (ws_cmd_is(&ws_pkt, "disarm")) msg.cmd = CMD_DISARM;
+        if (msg.cmd == CMD_STOP) diag_on_stop("ws");
 
         xQueueSend(cmd_queue, &msg, 0);
     }
@@ -171,14 +220,22 @@ static esp_err_t ws_handler(httpd_req_t *req) {
 }
 
 static esp_err_t stream_redirect_handler(httpd_req_t *req) {
+    /* Redirigir al mismo host por el que llegó el pedido (192.168.4.1 en el AP,
+     * la IP de casa o rover.local en la red de casa), puerto 81. */
+    char host[64] = "192.168.4.1";
+    httpd_req_get_hdr_value_str(req, "Host", host, sizeof host);
+    char *colon = strchr(host, ':');
+    if (colon) *colon = 0;
+    static char location[96];
+    snprintf(location, sizeof location, "http://%s:81/stream", host);
     httpd_resp_set_status(req, "302 Found");
-    httpd_resp_set_hdr(req, "Location", "http://192.168.4.1:81/stream");
+    httpd_resp_set_hdr(req, "Location", location);
     return httpd_resp_send(req, NULL, 0);
 }
 
 void start_webserver(void) {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 8;
+    config.max_uri_handlers = 20;
     
     // Servidor 1: Web y Comandos (Puerto 80)
     httpd_handle_t server = NULL;
@@ -189,6 +246,10 @@ void start_webserver(void) {
         httpd_register_uri_handler(server, &root);
         httpd_register_uri_handler(server, &ws);
         httpd_register_uri_handler(server, &stream_redir);
+        ota_update_register(server);   // /update, /update/info, /update/esp
+        fw_update_register(server);    // /update/blackpill, /update/hover, /update/status
+        wifi_cfg_register(server);     // /wifi, /wifi/status, /wifi/scan, /wifi/save, /wifi/forget
+        diag_register(server);         // /diag, /diag/json, /diag/reset
     }
     
     // Servidor 2: Stream de Video (Puerto 81)

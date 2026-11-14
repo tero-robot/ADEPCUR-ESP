@@ -1,0 +1,19 @@
+# Tabla de particiones del rover, ESP32-CAM con flash de 4 MB.
+#
+# Dos slots de app (ota_0/ota_1) para actualizar el ESP por WiFi con rollback:
+# se graba en el slot que NO está corriendo y, si la versión nueva no llega a
+# confirmarse, el bootloader vuelve a la anterior.
+#
+# fwstage: espacio crudo para guardar imágenes de firmware del Blackpill y de la
+# placa del hoverboard antes de reenviarlas por UART (fases 2 y 3 del sistema de
+# actualización). Subtipo propio 0x40, ningún componente de IDF lo toca.
+#
+# Cambiar esta tabla NO se puede hacer por OTA: requiere flashear por USB.
+#
+# Name,     Type, SubType, Offset,   Size
+nvs,        data, nvs,     0x9000,   0x6000
+otadata,    data, ota,     0xf000,   0x2000
+phy_init,   data, phy,     0x11000,  0x1000
+ota_0,      app,  ota_0,   0x20000,  0x180000
+ota_1,      app,  ota_1,   0x1A0000, 0x180000
+fwstage,    data, 0x40,    0x320000, 0xE0000

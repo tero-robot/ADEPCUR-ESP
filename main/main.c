@@ -11,6 +11,8 @@
 #include "rover_protocol.h"
 #include "rover_cmd.h"
 #include "web_server.h"
+#include "wifi_cfg.h"
+#include "diag.h"
 
 QueueHandle_t cmd_queue;
 
@@ -68,35 +70,6 @@ static void init_camera(void) {
 }
 
 
-static void wifi_init_softap(void) {
-    ESP_ERROR_CHECK(esp_netif_init());
-    ESP_ERROR_CHECK(esp_event_loop_create_default());
-    esp_netif_create_default_wifi_ap();
-
-    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
-
-    wifi_config_t wifi_config = {
-        .ap = {
-            .ssid = "ROVER_WIFI",
-            .ssid_len = strlen("ROVER_WIFI"),
-            .channel = 1,
-            .password = "",
-            .max_connection = 4,
-            .authmode = WIFI_AUTH_OPEN,
-            .pmf_cfg = {
-                .required = false,
-            },
-        },
-    };
-
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
-    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wifi_config));
-    ESP_ERROR_CHECK(esp_wifi_start());
-    // Forzar antena al máximo para evitar cortes de telemetría y video
-    esp_wifi_set_max_tx_power(78);
-}
-
 static void rover_control_task(void *arg) {
     // Estado de throttle actual del rover -- reemplaza al viejo "current_cmd"
     // enum-based, porque CMD_THROTTLE (joystick analógico) necesita valores
@@ -137,6 +110,9 @@ static void rover_control_task(void *arg) {
             // Failsafe de WiFi: Si pasaron > 500ms sin recibir NINGUN comando de la web, cortamos motores.
             uint32_t now = xTaskGetTickCount() * portTICK_PERIOD_MS;
             if ((now - last_web_cmd_ms) > 500) {
+                if (cur_left != 0 || cur_right != 0) {
+                    diag_on_failsafe(now - last_web_cmd_ms, cur_left, cur_right);  // frenó en movimiento
+                }
                 cur_left = 0;
                 cur_right = 0;
             }
@@ -145,6 +121,14 @@ static void rover_control_task(void *arg) {
         // Enviar trama de throttle a la placa Blackpill
         frame_len = simpleprotocol_encode_tc_throttle(frame_buf, cur_left, cur_right);
         uart_link_send(frame_buf, frame_len);
+
+        // Telemetría del Blackpill (TM_STATE, 1 Hz) para /diag. Sin bloquear, y
+        // nunca mientras un update de firmware tiene la UART.
+        if (!uart_link_is_paused()) {
+            uint8_t rx[128];
+            int n = uart_link_read(rx, sizeof rx, 0);
+            if (n > 0) diag_on_uart_rx(rx, n);
+        }
     }
 }
 
@@ -159,10 +143,11 @@ void app_main(void) {
 
     // Crear cola para pasar comandos del hilo Web al hilo de Control (10 elementos)
     cmd_queue = xQueueCreate(10, sizeof(rover_cmd_msg_t));
+    diag_init();
 
     // Inicializar periféricos
     uart_link_init();
-    wifi_init_softap();
+    wifi_cfg_start();     // AP ROVER_WIFI siempre + red de casa si está configurada
     init_camera();
     start_webserver();
 
