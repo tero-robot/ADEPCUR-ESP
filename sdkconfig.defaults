@@ -23,3 +23,6 @@ CONFIG_PARTITION_TABLE_FILENAME="partitions.csv"
 
 # Si una versión nueva no se confirma (ver ota_update.c), el bootloader vuelve a la anterior
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# Dos servidores HTTP (80: web+WS, 81: video) + DNS/mDNS: 10 sockets no alcanzan
+CONFIG_LWIP_MAX_SOCKETS=16

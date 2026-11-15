@@ -296,6 +296,16 @@ static esp_err_t stream_redirect_handler(httpd_req_t *req) {
 void start_webserver(void) {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.max_uri_handlers = 20;
+    /* Conexiones muertas: si el celular pierde el WiFi o recarga la página
+     * sin cerrar, el socket viejo queda abierto para siempre y, cuando se
+     * acaban, el puerto 80 deja de aceptar (pasó: ping OK y web colgada).
+     *  - lru_purge: si está lleno, se cierra el menos usado para atender al nuevo.
+     *  - keep-alive TCP: un cliente que desapareció se detecta en ~6 s. */
+    config.lru_purge_enable = true;
+    config.keep_alive_enable = true;
+    config.keep_alive_idle = 3;
+    config.keep_alive_interval = 1;
+    config.keep_alive_count = 3;
     
     // Servidor 1: Web y Comandos (Puerto 80)
     httpd_handle_t server = NULL;
@@ -321,6 +331,7 @@ void start_webserver(void) {
     config.server_port += 1;
     config.ctrl_port += 1;
     config.task_priority = tskIDLE_PRIORITY + 4;   /* por debajo del servidor de comandos (5) */
+    config.max_open_sockets = 2;                   /* el handler del video atiende de a un cliente igual */
     httpd_handle_t stream_server = NULL;
     if (httpd_start(&stream_server, &config) == ESP_OK) {
         httpd_uri_t stream = { .uri = "/stream", .method = HTTP_GET, .handler = stream_handler, .user_ctx = NULL };
