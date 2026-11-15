@@ -126,7 +126,7 @@ check('soltar W frena', lastT() === 'T 0 0');
 
 // Telemetría: el Blackpill dice desarmado durante > 2 s -> la pantalla se desarma
 advance(2500);
-sock.onmessage({ data: 'p 999 {"tm":300,"arm":0,"fs":0,"lk":1,"fl":0,"er":0,"rl":0,"rr":0,"bat":4012,"wfs":0}' });
+sock.onmessage({ data: 'p 999 {"tm":300,"arm":0,"fs":0,"lk":1,"fl":0,"er":0,"rl":0,"rr":0,"bat":4012,"wfs":0,"rssi":-71}' });
 els.zl.fire('pointerdown', { clientY: 0 }); advance(40);
 check('si el Blackpill está desarmado, la web deja de mandar movimiento', lastT() === 'T 0 0');
 check('muestra la batería', els.bat.textContent === '40.1 V');

@@ -77,6 +77,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--txt);
 
 <div id="top">
   <div class="pill" title="Conexión y latencia ida y vuelta"><span class="dot" id="dws"></span><span id="rtt">--- ms</span></div>
+  <div class="pill" title="Señal WiFi del rover (dBm): más cerca de 0 es mejor; por debajo de -75 se pone lento"><span class="dot" id="dsig"></span><span id="sig">-- dBm</span></div>
   <div class="pill" title="Batería del hoverboard"><span id="bat">--.- V</span></div>
   <div class="pill" title="Enlace Blackpill ↔ hoverboard"><span class="dot" id="dhv"></span><span id="rpm">-- rpm</span></div>
   <div class="sp"></div>
@@ -158,6 +159,10 @@ setInterval(() => {
 
 /* ---------- telemetría ---------- */
 function tele(j) {
+  if (j.rssi) {
+    $("sig").textContent = j.rssi + " dBm";
+    $("dsig").className = "dot " + (j.rssi > -67 ? "ok" : j.rssi > -77 ? "warn" : "");
+  } else { $("sig").textContent = "AP"; $("dsig").className = "dot ok"; }
   if (j.tm > 2500) { $("bat").textContent = "Blackpill mudo"; $("dhv").className = "dot"; $("rpm").textContent = "-- rpm"; return; }
   $("bat").textContent = (j.bat / 100).toFixed(1) + " V";
   $("dhv").className = "dot " + (j.lk ? ((j.fl & 0x0E) ? "warn" : "ok") : "");
@@ -272,7 +277,7 @@ $("ofs").onchange = e => {
 };
 function video(on) {
   const c = $("cam");
-  if (on) { c.src = "http://" + location.hostname + ":81/stream?" + Date.now(); c.style.display = ""; }
+  if (on) { c.src = "http://" + location.hostname + ":81/stream?fps=12&t=" + Date.now(); c.style.display = ""; }
   else { c.removeAttribute("src"); c.src = "data:,"; c.style.display = "none"; }
   $("nocam").style.display = on ? "none" : "grid";
   LS.set("vid", on);

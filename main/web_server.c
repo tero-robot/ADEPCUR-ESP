@@ -3,7 +3,9 @@
 #include <string.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "esp_camera.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -156,9 +158,27 @@ static esp_err_t stream_handler(httpd_req_t *req) {
     res = httpd_resp_set_type(req, _STREAM_CONTENT_TYPE);
     if(res != ESP_OK) return res;
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    sock_nodelay(req);
+
+    /* Ritmo del video. Sin límite, el stream manda cuadros tan rápido como
+     * acepta TCP y llena la cola de salida del WiFi: cada respuesta del
+     * WebSocket (comandos, pings) queda esperando detrás de varios cuadros y
+     * la latencia pasa de ~20 ms a más de 1 s. Por eso:
+     *  - tope de cuadros por segundo (?fps=N, 1..25, 12 por defecto), y
+     *  - después de cada cuadro se espera al menos lo que tardó en salir:
+     *    si el WiFi está lento (señal floja), el video baja solo y nunca
+     *    ocupa más de la mitad del aire. */
+    int fps = 12;
+    char q[32], v[8];
+    if (httpd_req_get_url_query_str(req, q, sizeof q) == ESP_OK &&
+        httpd_query_key_value(q, "fps", v, sizeof v) == ESP_OK) {
+        fps = atoi(v);
+        if (fps < 1) fps = 1;
+        if (fps > 25) fps = 25;
+    }
+    const int64_t period_us = 1000000 / fps;
 
     while(true){
+        const int64_t t0 = esp_timer_get_time();
         fb = esp_camera_fb_get();
         if (!fb) {
             res = ESP_FAIL;
@@ -179,6 +199,12 @@ static esp_err_t stream_handler(httpd_req_t *req) {
         }
         esp_camera_fb_return(fb);
         if(res != ESP_OK) break;
+
+        const int64_t t1 = esp_timer_get_time();
+        int64_t wait = period_us - (t1 - t0);
+        if (wait < t1 - t0) wait = t1 - t0;          /* ciclo de trabajo <= 50 % */
+        if (wait > 1000000) wait = 1000000;
+        vTaskDelay(pdMS_TO_TICKS(wait / 1000) + 1);
     }
     return res;
 }
@@ -294,6 +320,7 @@ void start_webserver(void) {
     // pueden correr en paralelo sin estorbarse.
     config.server_port += 1;
     config.ctrl_port += 1;
+    config.task_priority = tskIDLE_PRIORITY + 4;   /* por debajo del servidor de comandos (5) */
     httpd_handle_t stream_server = NULL;
     if (httpd_start(&stream_server, &config) == ESP_OK) {
         httpd_uri_t stream = { .uri = "/stream", .method = HTTP_GET, .handler = stream_handler, .user_ctx = NULL };

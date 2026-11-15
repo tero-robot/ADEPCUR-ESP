@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "esp_timer.h"
+#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 
 #include "rover_protocol.h"
@@ -205,10 +206,14 @@ int diag_tele_json(char *out, size_t n)
     const uint16_t bat = s.hv_bat;
     const uint32_t nfs = s.n_failsafe;
     portEXIT_CRITICAL(&s_mux);
+    /* rssi: señal con la que el ESP recibe al router de casa (dBm; 0 = no
+     * está conectado como estación, p. ej. si solo se usa ROVER_WIFI). */
+    wifi_ap_record_t ap;
+    const int rssi = esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0;
     /* tm: edad del último TM_STATE en ms (llega a 1 Hz; > 2500 = Blackpill mudo) */
     return snprintf(out, n,
-        "{\"tm\":%u,\"arm\":%u,\"fs\":%u,\"lk\":%u,\"fl\":%u,\"er\":%u,\"rl\":%d,\"rr\":%d,\"bat\":%u,\"wfs\":%u}",
-        (unsigned)age, arm, fs, lk, fl, er, rl, rr, bat, (unsigned)nfs);
+        "{\"tm\":%u,\"arm\":%u,\"fs\":%u,\"lk\":%u,\"fl\":%u,\"er\":%u,\"rl\":%d,\"rr\":%d,\"bat\":%u,\"wfs\":%u,\"rssi\":%d}",
+        (unsigned)age, arm, fs, lk, fl, er, rl, rr, bat, (unsigned)nfs, rssi);
 }
 
 /* ---- HTTP ------------------------------------------------------------------- */
