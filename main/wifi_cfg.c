@@ -16,7 +16,13 @@
 #include "ota_update.h"
 
 #define AP_SSID          "ROVER_WIFI"
-#define HOSTNAME         "rover"
+#define HOSTNAME         "rovercam"     /* "rover" es el oído: dos placas con el mismo nombre se pisan */
+/* Red del oído (el AP de la S3, 192.168.5.1): es la red de la cámara si no se le configuró
+ * otra. Ahí toma siempre la misma dirección, para que el oído la encuentre sin router. */
+#define OIDO_SSID        "ADEPCUR_OIDO"
+#define OIDO_PASS        "adepcur123"
+#define OIDO_GW          ESP_IP4TOADDR(192, 168, 5, 1)
+#define OIDO_IP_FIJA     ESP_IP4TOADDR(192, 168, 5, 200)
 #define NVS_NS           "wifi_cfg"
 #define RETRY_US         (5 * 1000 * 1000)
 
@@ -28,6 +34,7 @@ static struct {
     char pass[65];
     volatile sta_state_t state;
     char ip[16];
+    bool propia;                  /* true: red guardada con /wifi; false: la del oído (por defecto) */
     uint8_t last_reason;          /* motivo de la última desconexión (wifi_err_reason_t) */
 } s_sta;
 
@@ -47,6 +54,16 @@ static void creds_load(void)
     n = sizeof s_sta.pass;
     if (nvs_get_str(h, "pass", s_sta.pass, &n) != ESP_OK) s_sta.pass[0] = 0;
     nvs_close(h);
+}
+
+/* Sin red guardada, la del oído. */
+static void creds_default(void)
+{
+    s_sta.propia = s_sta.ssid[0] != 0;
+    if (!s_sta.propia) {
+        strcpy(s_sta.ssid, OIDO_SSID);
+        strcpy(s_sta.pass, OIDO_PASS);
+    }
 }
 
 static esp_err_t creds_store(const char *ssid, const char *pass)
@@ -81,6 +98,7 @@ static void sta_connect(void)
     esp_wifi_set_config(WIFI_IF_STA, &c);
     s_sta.state = STA_CONNECTING;
     s_sta.ip[0] = 0;
+    esp_netif_dhcpc_start(s_sta_netif);   /* pudo quedar parado por la IP fija en la red del oído */
     esp_wifi_connect();
 }
 
@@ -114,7 +132,14 @@ static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *da
         }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         const ip_event_got_ip_t *e = data;
-        snprintf(s_sta.ip, sizeof s_sta.ip, IPSTR, IP2STR(&e->ip_info.ip));
+        esp_netif_ip_info_t info = e->ip_info;
+        if (info.gw.addr == OIDO_GW && info.ip.addr != OIDO_IP_FIJA) {
+            /* Es la red del oído: quedarse con la dirección fija. */
+            info.ip.addr = OIDO_IP_FIJA;
+            esp_netif_dhcpc_stop(s_sta_netif);
+            esp_netif_set_ip_info(s_sta_netif, &info);
+        }
+        snprintf(s_sta.ip, sizeof s_sta.ip, IPSTR, IP2STR(&info.ip));
         s_sta.state = STA_CONNECTED;
         s_sta.last_reason = 0;
     }
@@ -151,6 +176,7 @@ void wifi_cfg_start(void)
         },
     };
     creds_load();
+    creds_default();
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_APSTA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
     ESP_ERROR_CHECK(esp_wifi_start());   /* STA_START -> sta_connect() si hay credenciales */
@@ -186,22 +212,23 @@ static const char *WIFI_HTML =
 "</style></head><body><div class='c'>"
 "<h1>WiFi del rover</h1>"
 "<div class='card' id='st'>Cargando...</div>"
-"<div class='card'><b>Conectar a la red de casa</b>"
+"<div class='card'><b>Conectar a otra red (por ejemplo la de casa)</b>"
 "<button class='sec' onclick='scan()' id='sb'>Buscar redes</button>"
 "<select id='nets' onchange=\"$('ssid').value=this.value\"><option value=''>(eleg&iacute; una red o escrib&iacute; el nombre)</option></select>"
 "<input id='ssid' placeholder='Nombre de la red (SSID)' maxlength='32'>"
 "<input id='pass' type='password' placeholder='Clave (vac&iacute;a si es abierta)' maxlength='64'>"
 "<button onclick='save()'>Guardar y conectar</button> <button class='sec' onclick='forget()'>Olvidar red</button>"
 "<div id='msg' class='k'></div></div>"
-"<div class='card k'>La red <b>ROVER_WIFI</b> (192.168.4.1) queda siempre encendida, como respaldo. "
-"En la red de casa el rover responde en <b>http://rover.local</b> o en la IP de arriba.</div>"
+"<div class='card k'>Sin otra red configurada, la c&aacute;mara se conecta sola a la red del o&iacute;do "
+"(<b>ADEPCUR_OIDO</b>) y queda en <b>192.168.5.200</b>. La red <b>ROVER_WIFI</b> (192.168.4.1) queda siempre "
+"encendida, como respaldo. En otra red responde en <b>http://rovercam.local</b> o en la IP de arriba.</div>"
 "<p><a href='/'>&larr; Control</a> &middot; <a href='/update'>Actualizar firmware</a></p>"
 "</div><script>"
 "const $=id=>document.getElementById(id);"
 "const N={off:'sin configurar',connecting:\"<span class='warn'>conectando...</span>\",connected:\"<span class='ok'>conectado</span>\",failed:\"<span class='err'>no se pudo conectar (reintenta cada 5 s)</span>\"};"
 "function st(){fetch('/wifi/status').then(r=>r.json()).then(j=>{"
-" let s=`<span class='k'>Red de casa:</span> ${j.sta_ssid||'-'} &mdash; ${N[j.state]}`;"
-" if(j.ip)s+=`<br><span class='k'>IP en casa:</span> <a href='http://${j.ip}/'>${j.ip}</a> &middot; <a href='http://rover.local/'>rover.local</a>`;"
+" let s=`<span class='k'>Red:</span> ${j.sta_ssid||'-'}${j.propia?'':' (la del o&iacute;do)'} &mdash; ${N[j.state]}`;"
+" if(j.ip)s+=`<br><span class='k'>IP en esa red:</span> <a href='http://${j.ip}/'>${j.ip}</a>`;"
 " if(j.state=='failed'&&j.reason)s+=`<br><span class='k'>motivo:</span> ${j.reason}`;"
 " s+=`<br><span class='k'>Red propia:</span> ROVER_WIFI (192.168.4.1)`;$('st').innerHTML=s;}).catch(()=>{});}"
 "function scan(){$('sb').disabled=true;$('sb').textContent='Buscando...';fetch('/wifi/scan').then(r=>r.json()).then(l=>{"
@@ -210,7 +237,7 @@ static const char *WIFI_HTML =
 "function post(u,b){return fetch(u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b}).then(r=>r.text().then(t=>{$('msg').textContent=t;}));}"
 "function save(){const s=$('ssid').value.trim();if(!s){$('msg').textContent='Falta el nombre de la red';return;}"
 " post('/wifi/save','ssid='+encodeURIComponent(s)+'&pass='+encodeURIComponent($('pass').value)).then(()=>{$('pass').value='';});}"
-"function forget(){if(confirm('\\u00bfOlvidar la red de casa?'))post('/wifi/forget','');}"
+"function forget(){if(confirm('\\u00bfOlvidar la red guardada y volver a la del o\\u00eddo?'))post('/wifi/forget','');}"
 "st();setInterval(st,2000);"
 "</script></body></html>";
 
@@ -251,9 +278,9 @@ static esp_err_t status_handler(httpd_req_t *req)
 {
     char ssid[80];
     json_esc(ssid, sizeof ssid, s_sta.ssid);
-    char json[256];
-    snprintf(json, sizeof json, "{\"sta_ssid\":\"%s\",\"state\":\"%s\",\"ip\":\"%s\",\"reason\":\"%s\"}",
-             ssid, STA_NAMES[s_sta.state], s_sta.ip, reason_text(s_sta.last_reason));
+    char json[288];
+    snprintf(json, sizeof json, "{\"sta_ssid\":\"%s\",\"propia\":%s,\"state\":\"%s\",\"ip\":\"%s\",\"reason\":\"%s\"}",
+             ssid, s_sta.propia ? "true" : "false", STA_NAMES[s_sta.state], s_sta.ip, reason_text(s_sta.last_reason));
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, json, HTTPD_RESP_USE_STRLEN);
@@ -350,6 +377,7 @@ static esp_err_t save_handler(httpd_req_t *req)
     }
     strcpy(s_sta.ssid, ssid);
     strcpy(s_sta.pass, pass);
+    s_sta.propia = true;
     esp_timer_stop(s_retry_timer);
     esp_wifi_disconnect();      /* si estaba en otra red */
     sta_connect();
@@ -360,11 +388,11 @@ static esp_err_t forget_handler(httpd_req_t *req)
 {
     creds_store("", "");
     s_sta.ssid[0] = s_sta.pass[0] = 0;
+    creds_default();
     esp_timer_stop(s_retry_timer);
     esp_wifi_disconnect();
-    s_sta.state = STA_OFF;
-    s_sta.ip[0] = 0;
-    return reply(req, "200 OK", "Red olvidada. El rover sigue en ROVER_WIFI.");
+    sta_connect();
+    return reply(req, "200 OK", "Red olvidada. Vuelve a la red del oído (ADEPCUR_OIDO).");
 }
 
 void wifi_cfg_register(httpd_handle_t server)

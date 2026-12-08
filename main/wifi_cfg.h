@@ -11,7 +11,8 @@
  *    router no anda, al rover se llega igual.
  *  - STA: si hay credenciales guardadas, se conecta a la red de la casa y
  *    reintenta solo cada 5 s si se corta. Se anuncia por mDNS como
- *    `rover.local` (en la red de la casa y en el AP).
+ *    `rovercam.local`. Sin red guardada se conecta a la del oído (ADEPCUR_OIDO) y toma
+ *    192.168.5.200, para que el oído la encuentre sin pasar por el router de la casa.
  *
  * Las credenciales se guardan en NVS (namespace "wifi_cfg"), nunca en el código.
  * Ojo: la NVS no está cifrada; quien tenga la placa en la mano puede leerla.

@@ -81,13 +81,31 @@ estado y la IP que le dio el router.
 
 - La red propia **ROVER_WIFI** (192.168.4.1) sigue siempre encendida, como respaldo: si
   la red de casa no está o cambió la clave, al rover se llega igual por ahí.
-- En la red de casa responde en **http://rover.local** (mDNS) o en la IP que muestra
+- **Desde 0.5.0:** sin red guardada, la cámara se conecta sola a la red del oído
+  (`ADEPCUR_OIDO`) y queda en **192.168.5.200**; "Olvidar red" vuelve a eso. Así el oído la
+  encuentra sin router. Para verla desde el celular hay que estar en `ADEPCUR_OIDO` o en `ROVER_WIFI`.
+- En otra red responde en **http://rovercam.local** (mDNS; antes `rover.local`, que chocaba con el oído) o en la IP que muestra
   `/wifi`. Video, control, `/update` y `/wifi` funcionan igual por cualquiera de las dos.
 - Si se corta, reintenta solo cada 5 s. *Olvidar red* borra las credenciales.
 - Las credenciales quedan en la NVS del ESP (no en el código). La NVS no está cifrada.
-- App Android: en su configuración, cambiá el host a la IP de casa (o `rover.local`).
+- App Android: en su configuración, cambiá el host a la IP de casa (o `rovercam.local`).
 - Ojo: en la red de casa, cualquiera conectado a ella puede manejar el rover y
   actualizarle el firmware (no hay contraseña, igual que en ROVER_WIFI).
+
+## 🌱 Pasto / no pasto (desde 0.6.0)
+
+La cámara clasifica cada cuadro por color (`main/pasto.c`, sin dependencias del ESP; prueba en la PC:
+`tests/test_pasto.c`). La imagen se achica a 80 × 60 y se divide en una grilla de 20 × 15 celdas.
+
+- `http://<cam>:81/stream?pasto=1` — el video de siempre, y cada cuadro trae la cabecera
+  `X-Pasto: <76 letras hex>;<% de pasto>;<ms de la cuenta>`. El bit `fila*20+col` (desde el bit 0 del
+  primer byte) vale 1 si esa celda **no** es pasto. Sin `pasto=1` el video sale igual que antes.
+- `GET /pasto` — umbrales actuales. `GET /pasto?hmin=20&hmax=85&smin=45&vmin=35&vmax=255&frac=50` los
+  cambia en caliente (tono en grados/2); `&guardar=1` los deja guardados; `&def=1` vuelve a los de fábrica.
+- Se ve y se ajusta desde la app Rover Panel (`ADEPCUR-APP`): Depurar → Cámara.
+
+Límites: una manguera verde cuenta como pasto; el pasto seco o con hojas, no. Todavía nadie usa el
+resultado para manejar: es para mirar y ajustar.
 
 ## 🔄 Actualizar el firmware por WiFi (OTA)
 

@@ -15,6 +15,9 @@
 #include "wifi_cfg.h"
 #include "diag.h"
 #include "lwip/sockets.h"
+#include "img_converters.h"
+#include "nvs.h"
+#include "pasto.h"
 
 // Cola global definida en main.c
 extern QueueHandle_t cmd_queue;
@@ -147,13 +150,75 @@ static void sock_nodelay(httpd_req_t *req) {
 static const char* _STREAM_CONTENT_TYPE = "multipart/x-mixed-replace;boundary=" PART_BOUNDARY;
 static const char* _STREAM_BOUNDARY = "\r\n--" PART_BOUNDARY "\r\n";
 static const char* _STREAM_PART = "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n";
+/* Con ?pasto=1 cada cuadro lleva además qué celdas no son pasto: "X-Pasto: <hex>;<% pasto>;<ms>". */
+static const char* _STREAM_PART_PASTO = "Content-Type: image/jpeg\r\nContent-Length: %u\r\nX-Pasto: %s;%d;%d\r\n\r\n";
+
+/* ---- pasto / no pasto --------------------------------------------------------
+ * Umbrales del clasificador (pasto.h). Se cambian en caliente con GET /pasto?hmin=..&...
+ * y quedan guardados con &guardar=1. Los lee la tarea del video: son bytes sueltos, no
+ * hace falta candado. */
+static pasto_cfg_t s_pasto = PASTO_CFG_DEF;
+#define PASTO_DIV   4                       /* el cuadro se decodifica a 1/4: 320x240 -> 80x60 */
+#define PASTO_MAX_W 80
+#define PASTO_MAX_H 60
+
+static void pasto_cargar(void)
+{
+    nvs_handle_t h;
+    if (nvs_open("pasto", NVS_READONLY, &h) == ESP_OK) {
+        pasto_cfg_t c;
+        size_t n = sizeof c;
+        if (nvs_get_blob(h, "cfg", &c, &n) == ESP_OK && n == sizeof c) {
+            s_pasto = c;
+        }
+        nvs_close(h);
+    }
+}
+
+static esp_err_t pasto_handler(httpd_req_t *req)
+{
+    char q[160], v[12];
+    bool guardar = false;
+    if (httpd_req_get_url_query_str(req, q, sizeof q) == ESP_OK) {
+        static const char *const K[] = {"hmin", "hmax", "smin", "vmin", "vmax", "frac"};
+        uint8_t *const P[] = {&s_pasto.h_min, &s_pasto.h_max, &s_pasto.s_min, &s_pasto.v_min, &s_pasto.v_max, &s_pasto.frac};
+        static const int TOPE[] = {179, 179, 255, 255, 255, 100};
+        for (int i = 0; i < 6; i++) {
+            if (httpd_query_key_value(q, K[i], v, sizeof v) == ESP_OK) {
+                int x = atoi(v);
+                if (x < 0) x = 0;
+                if (x > TOPE[i]) x = TOPE[i];
+                *P[i] = (uint8_t)x;
+            }
+        }
+        if (httpd_query_key_value(q, "def", v, sizeof v) == ESP_OK && atoi(v) == 1) {
+            s_pasto = (pasto_cfg_t)PASTO_CFG_DEF;
+        }
+        guardar = httpd_query_key_value(q, "guardar", v, sizeof v) == ESP_OK && atoi(v) == 1;
+    }
+    bool guardado = false;
+    if (guardar) {
+        nvs_handle_t h;
+        if (nvs_open("pasto", NVS_READWRITE, &h) == ESP_OK) {
+            guardado = nvs_set_blob(h, "cfg", &s_pasto, sizeof s_pasto) == ESP_OK && nvs_commit(h) == ESP_OK;
+            nvs_close(h);
+        }
+    }
+    char j[200];
+    snprintf(j, sizeof j, "{\"hmin\":%u,\"hmax\":%u,\"smin\":%u,\"vmin\":%u,\"vmax\":%u,\"frac\":%u,"
+             "\"cols\":%d,\"filas\":%d,\"guardado\":%s}", s_pasto.h_min, s_pasto.h_max, s_pasto.s_min,
+             s_pasto.v_min, s_pasto.v_max, s_pasto.frac, PASTO_COLS, PASTO_FILAS, guardado ? "true" : "false");
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, j, HTTPD_RESP_USE_STRLEN);
+}
 
 static esp_err_t stream_handler(httpd_req_t *req) {
     camera_fb_t * fb = NULL;
     esp_err_t res = ESP_OK;
     size_t _jpg_buf_len = 0;
     uint8_t * _jpg_buf = NULL;
-    char part_buf[64];
+    char part_buf[192];
 
     res = httpd_resp_set_type(req, _STREAM_CONTENT_TYPE);
     if(res != ESP_OK) return res;
@@ -168,12 +233,17 @@ static esp_err_t stream_handler(httpd_req_t *req) {
      *    si el WiFi está lento (señal floja), el video baja solo y nunca
      *    ocupa más de la mitad del aire. */
     int fps = 12;
-    char q[32], v[8];
-    if (httpd_req_get_url_query_str(req, q, sizeof q) == ESP_OK &&
-        httpd_query_key_value(q, "fps", v, sizeof v) == ESP_OK) {
-        fps = atoi(v);
-        if (fps < 1) fps = 1;
-        if (fps > 25) fps = 25;
+    char q[48], v[8];
+    uint8_t *rgb = NULL;                 /* sólo con ?pasto=1: el cuadro achicado, para clasificar */
+    if (httpd_req_get_url_query_str(req, q, sizeof q) == ESP_OK) {
+        if (httpd_query_key_value(q, "fps", v, sizeof v) == ESP_OK) {
+            fps = atoi(v);
+            if (fps < 1) fps = 1;
+            if (fps > 25) fps = 25;
+        }
+        if (httpd_query_key_value(q, "pasto", v, sizeof v) == ESP_OK && atoi(v) == 1) {
+            rgb = malloc(PASTO_MAX_W * PASTO_MAX_H * 2);
+        }
     }
     const int64_t period_us = 1000000 / fps;
 
@@ -188,7 +258,19 @@ static esp_err_t stream_handler(httpd_req_t *req) {
         _jpg_buf = fb->buf;
 
         if(res == ESP_OK){
-            size_t hlen = snprintf(part_buf, 64, _STREAM_PART, _jpg_buf_len);
+            size_t hlen;
+            const int w = (int)fb->width / PASTO_DIV, h = (int)fb->height / PASTO_DIV;
+            if (rgb != NULL && fb->format == PIXFORMAT_JPEG && w > 0 && h > 0 && w <= PASTO_MAX_W && h <= PASTO_MAX_H &&
+                jpg2rgb565(fb->buf, fb->len, rgb, JPG_SCALE_4X)) {
+                uint8_t cel[PASTO_BYTES];
+                char hex[2 * PASTO_BYTES + 1];
+                const int pct = pasto_clasificar(&s_pasto, rgb, w, h, cel);
+                pasto_hex(cel, hex);
+                hlen = snprintf(part_buf, sizeof part_buf, _STREAM_PART_PASTO, _jpg_buf_len, hex, pct,
+                                (int)((esp_timer_get_time() - t0) / 1000));
+            } else {
+                hlen = snprintf(part_buf, sizeof part_buf, _STREAM_PART, _jpg_buf_len);
+            }
             res = httpd_resp_send_chunk(req, (const char *)part_buf, hlen);
         }
         if(res == ESP_OK){
@@ -206,6 +288,7 @@ static esp_err_t stream_handler(httpd_req_t *req) {
         if (wait > 1000000) wait = 1000000;
         vTaskDelay(pdMS_TO_TICKS(wait / 1000) + 1);
     }
+    free(rgb);
     return res;
 }
 
@@ -295,7 +378,8 @@ static esp_err_t stream_redirect_handler(httpd_req_t *req) {
 
 void start_webserver(void) {
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = 20;
+    config.max_uri_handlers = 26;
+    pasto_cargar();
     /* Conexiones muertas: si el celular pierde el WiFi o recarga la página
      * sin cerrar, el socket viejo queda abierto para siempre y, cuando se
      * acaban, el puerto 80 deja de aceptar (pasó: ping OK y web colgada).
@@ -318,6 +402,8 @@ void start_webserver(void) {
         httpd_register_uri_handler(server, &clasico);
         httpd_register_uri_handler(server, &ws);
         httpd_register_uri_handler(server, &stream_redir);
+        httpd_uri_t pasto = { .uri = "/pasto", .method = HTTP_GET, .handler = pasto_handler, .user_ctx = NULL };
+        httpd_register_uri_handler(server, &pasto);
         ota_update_register(server);   // /update, /update/info, /update/esp
         fw_update_register(server);    // /update/blackpill, /update/hover, /update/status
         wifi_cfg_register(server);     // /wifi, /wifi/status, /wifi/scan, /wifi/save, /wifi/forget

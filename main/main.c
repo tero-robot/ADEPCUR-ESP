@@ -79,6 +79,12 @@ static void rover_control_task(void *arg) {
     uint8_t frame_buf[32];
     int frame_len;
     uint32_t last_web_cmd_ms = xTaskGetTickCount() * portTICK_PERIOD_MS;
+    /* La placa de motores escucha a la vez a esta cámara (USART1) y al oído (USART3), y obedece
+     * a la última orden que le llega. Si la cámara repite "throttle 0" cada 100 ms mientras el
+     * que maneja es el oído, el rover anda y frena a los tirones. Por eso la cámara solo repite
+     * la orden mientras ELLA tiene armado el rover; al soltarlo manda unos ceros más y se calla. */
+    bool cam_maneja = false;
+    int ceros = 0;
 
     while(1) {
         rover_cmd_msg_t msg;
@@ -90,6 +96,8 @@ static void rover_control_task(void *arg) {
                 case CMD_DISARM:
                     frame_len = simpleprotocol_encode_tc_arm(frame_buf, msg.cmd == CMD_ARM);
                     uart_link_send(frame_buf, frame_len);
+                    if (cam_maneja || msg.cmd == CMD_ARM) ceros = 10;
+                    cam_maneja = msg.cmd == CMD_ARM;
                     cur_left = 0;
                     cur_right = 0;
                     break;
@@ -118,9 +126,19 @@ static void rover_control_task(void *arg) {
             }
         }
 
-        // Enviar trama de throttle a la placa Blackpill
-        frame_len = simpleprotocol_encode_tc_throttle(frame_buf, cur_left, cur_right);
-        uart_link_send(frame_buf, frame_len);
+        // Enviar trama de throttle a la placa Blackpill, solo si es la cámara la que maneja
+        if (cam_maneja && (xTaskGetTickCount() * portTICK_PERIOD_MS - last_web_cmd_ms) > 3000) {
+            cam_maneja = false;         // se fue el que manejaba por acá
+        }
+        if (!cam_maneja) {
+            cur_left = 0;
+            cur_right = 0;
+        }
+        if (cam_maneja || ceros > 0) {
+            if (!cam_maneja) ceros--;
+            frame_len = simpleprotocol_encode_tc_throttle(frame_buf, cur_left, cur_right);
+            uart_link_send(frame_buf, frame_len);
+        }
 
         // Telemetría del Blackpill (TM_STATE, 1 Hz) para /diag. Sin bloquear, y
         // nunca mientras un update de firmware tiene la UART.
